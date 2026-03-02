@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import ast, sys, os:*)",
+      "Bash(adb -s 127.0.0.1:5555 shell input keyevent KEYCODE_DPAD_RIGHT)",
+      "Bash(adb -s RFCX305SEXL shell input keyevent KEYCODE_DPAD_RIGHT)",
+      "Bash(adb -s RFCX305SEXL shell \"input keyevent KEYCODE_DPAD_RIGHT && echo OK\")",
+      "Bash(python main.py --setup)"
+    ]
+  }
+}

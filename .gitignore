@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+
+# Logs
+logs/
+*.log
+
+# Debug output
+debug_screenshot.png
+test_screenshot.png
+
+# Templates (user-specific, don't commit)
+templates/character.png
+
+# Config with personal coordinates (optional — commit a blank template instead)
+# config.yaml
