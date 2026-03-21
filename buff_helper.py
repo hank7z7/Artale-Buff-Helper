@@ -1,133 +1,171 @@
+"""buff_helper.py — Artale buff helper
+
+Usage:
+    python buff_helper.py <mode> <device> [wait=N] <key1> [key2 ...]
+
+Modes:
+    local    - buff on same map, idle between cycles
+    neighbor - press up to neighbor map, wait cooldown, return, buff
+
+Arguments:
+    wait=N   - max wait seconds before buffing (default: 290)
+
+Example:
+    python buff_helper.py local    RFCX305SEXL F1 F2
+    python buff_helper.py neighbor RFCX305SEXL wait=180 F1 F2
+"""
+import sys
 import time
 import random
-import logging
-from rich.console import Console
-from rich.progress import Progress, SpinnerColumn, BarColumn, TimeRemainingColumn, TextColumn
-from adb_controller import ADBController
-from screen_capture import ScreenCapture
-from character_detector import CharacterDetector
-from navigator import Navigator
+import subprocess
 
-logger = logging.getLogger(__name__)
-console = Console()
+try:
+    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8')
+except Exception:
+    pass
 
-MAX_NAV_FAILURES = 3  # skip buff cycle after this many consecutive nav failures
+ADB_PATH = r"adb.exe"  # TODO: set this to the full path of adb.exe in your scrcpy folder
+
+BUFF_INTERVAL_MIN = 270   # seconds (4.5 min)
+BUFF_INTERVAL_MAX = 290   # seconds (5.5 min)
+LONGPRESS_MS      = 800   # hold duration for buff keys
+
+# Android keycodes
+KEYCODE_DPAD_LEFT  = "21"
+KEYCODE_DPAD_RIGHT = "22"
+KEYCODE_DPAD_UP    = "19"
+KEYCODE_I          = "39"
+
+KEYCODE_MAP = {
+    "F1": "131", "F2": "132", "F3": "133", "F4": "134",
+    "F5": "135", "F6": "136", "F7": "137", "F8": "138",
+    "F9": "139", "F10": "140", "F11": "141", "F12": "142",
+    "1": "8", "2": "9", "3": "10", "4": "11", "5": "12",
+    "6": "13", "7": "14", "8": "15", "9": "16", "0": "7",
+}
 
 
-class BuffHelper:
-    def __init__(self, config: dict):
-        self.cfg = config
-        self.adb = ADBController(config["adb"].get("device_id"), config.get("timing"))
-        self.capture = ScreenCapture(self.adb)
-        self.detector = CharacterDetector(
-            template_path=config["character"]["template_path"],
-            threshold=config["character"]["detection_threshold"],
-            search_region=config["character"].get("search_region"),
-        )
-        self.navigator = Navigator(self.adb, self.capture, self.detector, config)
-        self._running = False
-        self._nav_failures = 0
-        self._cycle_count = 0
+def adb(device: str, *args, timeout: int = 5) -> bool:
+    cmd = [ADB_PATH, "-s", device] + list(args)
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        return r.returncode == 0
+    except Exception as e:
+        print(f"[!] adb error: {e}")
+        return False
 
-    def _buff_interval(self) -> float:
-        base = self.cfg["buff"]["interval_seconds"]
-        jitter = self.cfg["buff"]["interval_jitter_seconds"]
-        return base + random.uniform(-jitter, jitter)
 
-    def _do_buff(self):
-        buttons = self.cfg["buff"]["buttons"]
-        jitter = self.cfg["timing"]["tap_jitter_px"]
-        delay_ms = self.cfg["buff"].get("delay_between_buttons_ms", 400)
-        for i, btn in enumerate(buttons):
-            bx, by = btn["x"], btn["y"]
-            logger.info(f"Tapping buff button {i+1}/{len(buttons)} at ({bx}, {by})")
-            self.adb.tap(bx, by, jitter_px=jitter)
-            if i < len(buttons) - 1:
-                time.sleep(delay_ms / 1000 + random.uniform(-0.05, 0.1))
+def key_longpress(device: str, keycode: str, hold_ms: int = LONGPRESS_MS):
+    """Long-press a key by holding it down then releasing."""
+    adb(device, "shell", "input", "keyevent", "--longpress", keycode)
 
-    def _current_position(self) -> tuple[int, int] | None:
-        frame = self.capture.capture()
-        result = self.detector.detect(frame)
-        if result.found:
-            return result.x, result.y
-        return None
 
-    def _go_to_buff_spot(self) -> bool:
-        tx = self.cfg["navigation"]["target_x"]
-        ty = self.cfg["navigation"]["target_y"]
-        logger.info(f"Navigating to buff spot ({tx}, {ty})")
-        arrived = self.navigator.navigate_to(tx, ty)
-        if not arrived:
-            logger.warning("Navigation timed out - attempting buff anyway")
-        return arrived
+def key_tap(device: str, keycode: str):
+    adb(device, "shell", "input", "keyevent", keycode)
 
-    def run_once(self) -> bool:
-        """
-        Navigate to buff spot, press all buff buttons, then optionally return.
-        Returns False if the cycle was skipped due to repeated nav failures.
-        """
-        if self._nav_failures >= MAX_NAV_FAILURES:
-            logger.error(
-                f"Navigation failed {self._nav_failures} times in a row - "
-                "skipping this cycle. Check your character template and target position."
-            )
-            self._nav_failures = 0  # reset so we try again next cycle
-            return False
 
-        return_to_origin = self.cfg["navigation"].get("return_to_origin", True)
-        origin = self._current_position() if return_to_origin else None
-        if origin:
-            logger.info(f"Origin recorded at {origin}")
+def press_buffs(device: str, buff_keys: list[str]):
+    print(f"[*] pressing buffs: {buff_keys}")
+    for key in buff_keys:
+        key_longpress(device, key)
+        time.sleep(random.uniform(0.4, 0.9))
 
-        arrived = self._go_to_buff_spot()
-        if not arrived:
-            self._nav_failures += 1
+
+def idle_action(device: str):
+    """Perform one random idle action: walk left/right or open/close info."""
+    action = random.choice(["left", "right", "info"])
+    if action == "left":
+        hold = random.uniform(0.3, 1.2)
+        print(f"[~] walk left {hold:.1f}s")
+        adb(device, "shell", "input", "keyevent", "--longpress", KEYCODE_DPAD_LEFT)
+        time.sleep(hold)
+    elif action == "right":
+        hold = random.uniform(0.3, 1.2)
+        print(f"[~] walk right {hold:.1f}s")
+        adb(device, "shell", "input", "keyevent", "--longpress", KEYCODE_DPAD_RIGHT)
+        time.sleep(hold)
+    else:
+        print("[~] open/close info panel")
+        key_tap(device, KEYCODE_I)
+        time.sleep(random.uniform(1.0, 2.5))
+        key_tap(device, KEYCODE_I)
+
+
+def idle_loop(device: str, duration: float):
+    """Fill `duration` seconds with random idle actions and short sleeps."""
+    end = time.time() + duration
+    while time.time() < end:
+        remaining = end - time.time()
+        # random sleep between actions (1–8s, capped to remaining)
+        sleep_for = min(random.uniform(1.0, 8.0), remaining)
+        time.sleep(sleep_for)
+        if time.time() < end:
+            idle_action(device)
+
+
+def press_up(device: str):
+    """Press up to enter/exit a portal. Waits 2s for map transition."""
+    adb(device, "shell", "input", "keyevent", "--longpress", KEYCODE_DPAD_UP)
+    time.sleep(2)
+
+
+
+def main():
+    if len(sys.argv) < 4:
+        print("Usage: python buff_helper.py <mode> <device> <key1> [key2 ...]")
+        print("  mode   : local | neighbor")
+        print("Example: python buff_helper.py local RFCX305SEXL F1 F2")
+        sys.exit(1)
+
+    mode      = sys.argv[1].lower()
+    device    = sys.argv[2]
+    rest      = sys.argv[3:]
+
+    wait_max = BUFF_INTERVAL_MAX
+    buff_keys = []
+    for arg in rest:
+        if arg.startswith("wait="):
+            wait_max = int(arg[5:])
         else:
-            self._nav_failures = 0
+            buff_keys.append(arg)
 
-        time.sleep(random.uniform(0.3, 0.8))
-        self._do_buff()
-        self._cycle_count += 1
+    if not buff_keys:
+        print("Error: at least one buff key required")
+        sys.exit(1)
 
-        if origin:
-            logger.info(f"Returning to origin {origin}")
-            time.sleep(random.uniform(0.4, 0.9))
-            self.navigator.navigate_to(origin[0], origin[1])
+    resolved = [KEYCODE_MAP.get(k.upper(), k) for k in buff_keys]
+    wait_min = max(0, wait_max - 20)
+    print(f"[*] mode    : {mode}")
+    print(f"[*] device  : {device}")
+    print(f"[*] buffs   : {buff_keys} -> keycodes {resolved}")
+    print(f"[*] interval: {wait_min:.0f}-{wait_max:.0f}s")
 
-        return True
+    if not adb(device, "shell", "echo", "ok"):
+        print(f"[!] cannot reach {device}.")
+        sys.exit(1)
+    print("[+] connected\n")
 
-    def run(self):
-        """Main loop: buff every ~5 minutes indefinitely."""
-        self._running = True
-        logger.info("Buff helper started. Press Ctrl+C to stop.")
-        try:
-            while self._running:
-                self.run_once()
-                interval = self._buff_interval()
-                self._wait_with_countdown(interval)
-        except KeyboardInterrupt:
-            logger.info("Stopped by user.")
-        finally:
-            self._running = False
+    while True:
+        if mode == "neighbor":
+            print("[>] Pressing UP to neighbor map...")
+            press_up(device)
 
-    def stop(self):
-        self._running = False
+        press_buffs(device, resolved)
 
-    def _wait_with_countdown(self, seconds: float):
-        """Sleep with a live Rich progress bar showing time until next buff."""
-        total = int(seconds)
-        with Progress(
-            SpinnerColumn(),
-            TextColumn(f"[cyan]Cycle #{self._cycle_count}[/cyan]"),
-            BarColumn(),
-            TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-            TimeRemainingColumn(),
-            console=console,
-            transient=True,
-        ) as progress:
-            task = progress.add_task("Next buff", total=total)
-            end = time.time() + seconds
-            while self._running and not progress.finished:
-                elapsed = total - max(0, end - time.time())
-                progress.update(task, completed=elapsed)
-                time.sleep(min(1.0, max(0, end - time.time())))
+        if mode == "neighbor":
+            print("[<] Pressing UP to return...")
+            press_up(device)
+
+        wait = random.uniform(wait_min, wait_max)
+        print(f"[*] next buff in {wait:.0f}s...\n")
+        if mode == "neighbor":
+            time.sleep(wait)
+        else:
+            idle_loop(device, wait)
+
+
+
+
+if __name__ == "__main__":
+    main()
